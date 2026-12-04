@@ -1253,7 +1253,7 @@ dependencies = [
 
 [[package]]
 name = "osutil_core"
-version = "2.2.5"
+version = "2.2.6"
 dependencies = [
  "ego-tree",
  "include_dir",
@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "osutil_tui"
-version = "2.2.5"
+version = "2.2.6"
 dependencies = [
  "clap",
  "ctrlc",
