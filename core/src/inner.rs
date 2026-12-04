@@ -95,7 +95,6 @@ struct TabEntry {
 #[derive(Deserialize)]
 struct Entry {
     name: String,
-    #[allow(dead_code)]
     #[serde(default)]
     description: String,
     #[serde(default)]
@@ -130,18 +129,22 @@ impl Entry {
                      values,
                  }| {
                     match data {
+                        // An unset variable counts as "not one of the values"
                         SystemDataType::Environment(var_name) => std::env::var(var_name)
-                            .is_ok_and(|var| values.contains(&var) == *matches),
-                        SystemDataType::ContainingFile(file) => std::fs::read_to_string(file)
-                            .is_ok_and(|data| {
-                                values
-                                    .iter()
-                                    .any(|matching| data.contains(matching) == *matches)
-                            }),
+                            .map_or(!*matches, |var| values.contains(&var) == *matches),
+                        // matches = true: the file contains at least one value.
+                        // matches = false: the file contains none of them (or doesn't exist).
+                        SystemDataType::ContainingFile(file) => {
+                            std::fs::read_to_string(file).is_ok_and(|data| {
+                                values.iter().any(|matching| data.contains(matching))
+                            }) == *matches
+                        }
                         SystemDataType::CommandExists => values
                             .iter()
                             .all(|command| which::which(command).is_ok() == *matches),
-                        SystemDataType::FileExists => values.iter().all(|p| Path::new(p).is_file()),
+                        SystemDataType::FileExists => values
+                            .iter()
+                            .all(|path| Path::new(path).is_file() == *matches),
                     }
                 },
             )
@@ -331,5 +334,105 @@ impl TabDirectories {
         } else {
             "linux"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn supported(precondition: &str) -> bool {
+        let entry: Entry = toml::from_str(&format!(
+            "name = \"test\"\ncommand = \"true\"\n[[preconditions]]\n{precondition}"
+        ))
+        .expect("valid test entry");
+        entry.is_supported()
+    }
+
+    #[test]
+    fn command_exists() {
+        assert!(supported(
+            r#"matches = true
+data = "command_exists"
+values = ["sh"]"#
+        ));
+        assert!(!supported(
+            r#"matches = false
+data = "command_exists"
+values = ["sh"]"#
+        ));
+        assert!(supported(
+            r#"matches = false
+data = "command_exists"
+values = ["osutil-no-such-command"]"#
+        ));
+    }
+
+    #[test]
+    fn file_exists_respects_matches() {
+        assert!(supported(
+            r#"matches = true
+data = "file_exists"
+values = ["Cargo.toml"]"#
+        ));
+        assert!(!supported(
+            r#"matches = false
+data = "file_exists"
+values = ["Cargo.toml"]"#
+        ));
+        assert!(supported(
+            r#"matches = false
+data = "file_exists"
+values = ["osutil-no-such-file"]"#
+        ));
+    }
+
+    #[test]
+    fn containing_file() {
+        // Cargo.toml (this crate's manifest) contains "osutil_core" but not "zzz-absent"
+        let check = |matches: bool, values: &str| {
+            supported(&format!(
+                "matches = {matches}\ndata = {{ containing_file = \"Cargo.toml\" }}\nvalues = {values}"
+            ))
+        };
+        assert!(check(true, r#"["osutil_core"]"#));
+        assert!(check(true, r#"["zzz-absent", "osutil_core"]"#));
+        assert!(!check(true, r#"["zzz-absent"]"#));
+        assert!(!check(false, r#"["osutil_core"]"#));
+        // Negative match must fail if ANY value is present
+        assert!(!check(false, r#"["zzz-absent", "osutil_core"]"#));
+        assert!(check(false, r#"["zzz-absent"]"#));
+    }
+
+    #[test]
+    fn containing_file_missing() {
+        let check = |matches: bool| {
+            supported(&format!(
+                "matches = {matches}\ndata = {{ containing_file = \"/osutil/no/such/file\" }}\nvalues = [\"\"]"
+            ))
+        };
+        assert!(!check(true));
+        assert!(check(false));
+    }
+
+    #[test]
+    fn environment() {
+        // PATH is always set and is never this exact value; the other variable is never set
+        let check = |matches: bool, var: &str| {
+            supported(&format!(
+                "matches = {matches}\ndata = {{ environment = \"{var}\" }}\nvalues = [\"osutil-test-value\"]"
+            ))
+        };
+        assert!(!check(true, "PATH"));
+        assert!(check(false, "PATH"));
+        assert!(!check(true, "OSUTIL_TEST_UNSET_VARIABLE"));
+        assert!(check(false, "OSUTIL_TEST_UNSET_VARIABLE"));
+    }
+
+    #[test]
+    fn all_tabs_parse() {
+        // Panics if any tab_data.toml fails to parse or references a bad layout
+        let tabs = get_tabs(false);
+        assert!(!tabs.is_empty());
     }
 }

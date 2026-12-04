@@ -12,7 +12,6 @@ use crate::{
     system_info::SystemInfo,
     theme::Theme,
 };
-#[allow(unused_imports)]
 use osutil_core::{Command, Config, ConfigValues, ListNode, TabList, ego_tree::NodeId};
 use ratatui::{
     crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseEvent, MouseEventKind},
@@ -67,7 +66,6 @@ pub struct AppState {
     multi_select: bool,
     selected_commands: Vec<Rc<ListNode>>,
     drawable: bool,
-    // tips removed
     size_bypass: bool,
     skip_confirmation: bool,
     mouse_enabled: bool,
@@ -117,7 +115,7 @@ impl AppState {
             .iter()
             .map(|tab| tab.name.len() + args.theme.tab_icon().len())
             .max()
-            .unwrap_or(22) as u16; // 22 is the length of "osutil by Chris Titus" title
+            .unwrap_or(22) as u16;
 
         let mut state = Self {
             areas: None,
@@ -135,7 +133,7 @@ impl AppState {
             size_bypass: args.size_bypass,
             skip_confirmation: args.skip_confirmation,
             mouse_enabled: args.mouse,
-            system_info: SystemInfo::gather(),
+            system_info: Some(SystemInfo::gather()),
             logo: Logo::load(),
         };
 
@@ -264,14 +262,14 @@ impl AppState {
         }
     }
 
-    fn is_terminal_drawable(&mut self, terminal_size: Rect) -> bool {
+    fn is_terminal_too_small(&self, terminal_size: Rect) -> bool {
         !(self.size_bypass || matches!(self.focus, Focus::FloatingWindow(_)))
             && (terminal_size.height < MIN_HEIGHT || terminal_size.width < MIN_WIDTH)
     }
 
     pub fn draw(&mut self, frame: &mut Frame) {
         let area = frame.area();
-        self.drawable = !self.is_terminal_drawable(area);
+        self.drawable = !self.is_terminal_too_small(area);
         if !self.drawable {
             let warning = Paragraph::new(format!(
                 "Terminal size too small:\nWidth = {} Height = {}\n\nMinimum size:\nWidth = {}  Height = {}",
@@ -411,8 +409,6 @@ impl AppState {
         } else {
             TITLE
         };
-        let bottom_title = "";
-
         let list_focus = matches!(self.focus, Focus::List);
         let list_dim_style = if list_focus {
             Style::default()
@@ -430,7 +426,6 @@ impl AppState {
             .border_style(list_border_style)
             .title(title)
             .title(task_list_title)
-            .title_bottom(bottom_title)
             .padding(Padding::horizontal(1));
         let list_inner_width = list_block.inner(chunks[1]).width as usize;
         let list_content_width = list_inner_width.saturating_sub(LIST_HIGHLIGHT_SYMBOL.len());
@@ -908,11 +903,7 @@ impl AppState {
     fn handle_confirm_command(&mut self) {
         let selected_commands = std::mem::take(&mut self.selected_commands);
         let commands: Vec<&Command> = selected_commands.iter().map(|node| &node.command).collect();
-        let script_names: Vec<String> = selected_commands
-            .iter()
-            .map(|node| node.name.clone())
-            .collect();
-        let running_command = RunningCommand::new_with_names(&commands, &script_names);
+        let running_command = RunningCommand::new(&commands);
         self.spawn_float(running_command, FLOAT_SIZE, FLOAT_SIZE);
     }
 

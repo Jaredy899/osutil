@@ -3,11 +3,11 @@ name = "osutil_tui"
 description = "Jared's Cross-Platform System Utility Toolbox - OSutil is a toolbox for system utilities across all operating systems."
 documentation = "https://github.com/Jaredy899/osutil#osutil"
 readme = "../README.md"
-edition = "2024"
+edition.workspace = true
 license.workspace = true
 repository = "https://github.com/Jaredy899/osutil"
 version.workspace = true
-include = ["src/*.rs", "Cargo.toml", "assets/jc_logo.png", "../man/osutil.1"]
+include = ["src/*.rs", "Cargo.toml", "assets/jc_logo.png"]
 
 [features]
 default = []
@@ -28,8 +28,6 @@ tree-sitter-bash = { version = "0.25.0", optional = true }
 tree-sitter-highlight = { version = "0.27.0", optional = true }
 nix = { version = "0.32", features = [ "user" ] }
 vt100 = "0.16.2"
-anyhow = "1.0"
-which = "8.0"
 ctrlc = "3.5"
 
 [[bin]]

@@ -1,0 +1,35 @@
+name: Shell Checks
+
+on:
+  push:
+    branches: ["main"]
+    paths: &shell_paths
+      - '**/*.sh'
+      - '.shellcheckrc'
+      - '.github/workflows/shellcheck.yml'
+  pull_request:
+    branches: ["main"]
+    paths: *shell_paths
+
+jobs:
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v7
+
+      - name: Run shellcheck
+        run: |
+          shellcheck --version
+          git ls-files -z '*.sh' | xargs -0 shellcheck --severity=warning
+
+      - name: Check system update scripts are in sync
+        run: |
+          dir=core/tabs/linux/system-setup
+          block() { sed -n '/BEGIN shared update logic/,/END shared update logic/p' "$1"; }
+          if ! diff -u <(block "$dir/system-update.sh") <(block "$dir/system-update-standalone.sh"); then
+            echo "::error::The shared update logic in system-update.sh and system-update-standalone.sh has drifted. Copy the marked block so they match."
+            exit 1
+          fi

@@ -17,7 +17,7 @@ ensureMiseInPath() {
         if [ -x "$candidate" ]; then
             case ":$PATH:" in
                 *":$(dirname "$candidate"):"*) ;;
-                *) export PATH="$(dirname "$candidate"):$PATH" ;;
+                *) PATH="$(dirname "$candidate"):$PATH"; export PATH ;;
             esac
             break
         fi

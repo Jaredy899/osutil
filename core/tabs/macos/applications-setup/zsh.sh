@@ -36,7 +36,7 @@ backupExistingConfigs() {
     for config in .zshrc .config/starship.toml .config/fastfetch; do
         if [ -e "$HOME/$config" ] && [ ! -L "$HOME/$config" ]; then
             mkdir -p "$BACKUP_DIR"
-            cp -r "$HOME/$config" "$BACKUP_DIR/"
+            cp -R "$HOME/$config" "$BACKUP_DIR/"
         fi
     done
 }

@@ -159,7 +159,7 @@ impl Filter {
                 let preview_area = Rect::new(
                     preview_x,
                     y,
-                    (preview.len() as u16).min(area.width - search_input_size - 1), // Ensure the completion preview stays within the search bar bounds
+                    (preview.len() as u16).min(area.width.saturating_sub(search_input_size + 1)), // Ensure the completion preview stays within the search bar bounds
                     1,
                 );
                 frame.render_widget(Paragraph::new(preview_span), preview_area);

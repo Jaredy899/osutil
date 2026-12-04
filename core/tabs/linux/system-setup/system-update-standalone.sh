@@ -1,16 +1,17 @@
 #!/bin/sh -e
 #
 # Standalone system update script — safe to run via:
-#   curl -fsSL https://raw.githubusercontent.com/.../system-update-standalone.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/Jaredy899/osutil/main/core/tabs/linux/system-setup/system-update-standalone.sh | sh
 #
 # Inlines the minimal common-script.sh bits needed so there are no file dependencies.
-# checkCurrentDirectoryWritable is skipped when run via pipe (no script path).
+# The update logic itself is shared with system-update.sh (see the marked block below).
 #
 
 # --- Inlined from common-script.sh (minimal set for this script) ---
 RC='\033[0m'
 RED='\033[31m'
 YELLOW='\033[33m'
+GREEN='\033[32m'
 CYAN='\033[36m'
 MAGENTA='\033[35m'
 
@@ -20,16 +21,6 @@ command_exists() {
         command -v "$cmd" >/dev/null 2>&1 || return 1
     done
     return 0
-}
-
-checkArch() {
-    case "$(uname -m)" in
-        x86_64 | amd64) ARCH="x86_64" ;;
-        aarch64 | arm64) ARCH="aarch64" ;;
-        armv7l) ARCH="armv7l" ;;
-        *) printf "%b\n" "${RED}Unsupported architecture: $(uname -m)${RC}" && exit 1 ;;
-    esac
-    printf "%b\n" "${CYAN}System architecture: ${MAGENTA}${ARCH}${RC}"
 }
 
 checkEscalationTool() {
@@ -111,20 +102,6 @@ checkSuperUser() {
     fi
 }
 
-checkCurrentDirectoryWritable() {
-    # When run via curl|sh there is no script path; skip this check.
-    case "$0" in
-        *system-update*) ;;
-        *) return 0 ;;
-    esac
-    GITPATH="$(dirname "$(realpath "$0" 2>/dev/null || echo "$0")")"
-    [ -z "$GITPATH" ] || [ "$GITPATH" = "." ] && return 0
-    if [ ! -w "$GITPATH" ]; then
-        printf "%b\n" "${RED}Can't write to $GITPATH${RC}"
-        exit 1
-    fi
-}
-
 checkDistro() {
     DTYPE="unknown"
     if [ -f /etc/os-release ]; then
@@ -134,71 +111,87 @@ checkDistro() {
 }
 
 checkAURHelper() {
+    # Use an existing AUR helper if there is one; never install one here.
+    # Without a helper, updateSystem falls back to plain pacman.
     if [ "$PACKAGER" = "pacman" ] && [ -z "$SKIP_AUR_CHECK" ]; then
-        if [ -z "$AUR_HELPER_CHECKED" ]; then
-            AUR_HELPERS="yay paru"
-            for helper in ${AUR_HELPERS}; do
-                if command_exists "${helper}"; then
-                    AUR_HELPER=${helper}
-                    printf "%b\n" "${CYAN}Using ${helper} as AUR helper${RC}"
-                    AUR_HELPER_CHECKED=true
-                    return 0
-                fi
-            done
-            printf "%b\n" "${YELLOW}Installing yay as AUR helper...${RC}"
-            "$ESCALATION_TOOL" "$PACKAGER" -S --needed --noconfirm base-devel
-            cd /opt && "$ESCALATION_TOOL" git clone https://aur.archlinux.org/yay-bin.git && "$ESCALATION_TOOL" chown -R "$USER":"$USER" ./yay-bin
-            cd yay-bin && makepkg --noconfirm -si
-            if command_exists yay; then
-                AUR_HELPER="yay"
-                AUR_HELPER_CHECKED=true
-            else
-                printf "%b\n" "${RED}Failed to install AUR helper.${RC}"
-                exit 1
+        for helper in yay paru; do
+            if command_exists "${helper}"; then
+                AUR_HELPER=${helper}
+                printf "%b\n" "${CYAN}Using ${helper} as AUR helper${RC}"
+                return 0
             fi
-        fi
+        done
+        printf "%b\n" "${YELLOW}No AUR helper found; updating with pacman only${RC}"
     fi
 }
 
 checkEnv() {
-    checkArch
     checkEscalationTool
-    checkCommandRequirements "curl id $ESCALATION_TOOL"
+    checkCommandRequirements "id $ESCALATION_TOOL"
     checkPackageManager 'moss nala apt-get dnf pacman zypper apk xbps-install eopkg pkg'
-    checkCurrentDirectoryWritable
     checkSuperUser
     checkDistro
     checkAURHelper
 }
 # --- End inlined common-script.sh ---
 
+# --- BEGIN shared update logic ---
+# Keep this block identical in system-update.sh and system-update-standalone.sh
+# (CI diffs the two).
+
 updateSystem() {
+    printf "%b\n" "${YELLOW}Updating system packages.${RC}"
     case "$PACKAGER" in
         pacman)
-            "$ESCALATION_TOOL" "$PACKAGER" -Sy --noconfirm --needed archlinux-keyring
-            "$AUR_HELPER" -Su --noconfirm
+            # Refresh the databases and keyring first so new signing keys are trusted
+            "$ESCALATION_TOOL" "$PACKAGER" -Sy --needed --noconfirm archlinux-keyring
+            if [ -n "$AUR_HELPER" ] && command_exists "$AUR_HELPER"; then
+                "$AUR_HELPER" -Su --noconfirm
+            else
+                "$ESCALATION_TOOL" "$PACKAGER" -Su --noconfirm
+            fi
             ;;
         apt-get|nala)
-            "$ESCALATION_TOOL" "$PACKAGER" update && "$ESCALATION_TOOL" "$PACKAGER" upgrade -y
+            "$ESCALATION_TOOL" "$PACKAGER" update
+            "$ESCALATION_TOOL" "$PACKAGER" upgrade -y
             ;;
-        dnf|eopkg)
+        dnf)
+            "$ESCALATION_TOOL" "$PACKAGER" upgrade -y --refresh
+            ;;
+        eopkg)
             "$ESCALATION_TOOL" "$PACKAGER" upgrade -y
             ;;
         rpm-ostree)
             "$ESCALATION_TOOL" "$PACKAGER" upgrade
             ;;
         zypper)
-            "$ESCALATION_TOOL" "$PACKAGER" --non-interactive dup
+            "$ESCALATION_TOOL" "$PACKAGER" --non-interactive refresh
+            case "$DTYPE" in
+                # Leap is a point release: dist-upgrade is only for moving between versions
+                opensuse-leap|sles|sled)
+                    "$ESCALATION_TOOL" "$PACKAGER" --non-interactive update
+                    ;;
+                # Tumbleweed, Slowroll, MicroOS and anything else rolling
+                *)
+                    "$ESCALATION_TOOL" "$PACKAGER" --non-interactive dup
+                    ;;
+            esac
             ;;
         apk)
+            "$ESCALATION_TOOL" "$PACKAGER" update
             "$ESCALATION_TOOL" "$PACKAGER" upgrade
             ;;
         xbps-install)
+            # xbps must be updated on its own before the rest of the system
+            "$ESCALATION_TOOL" "$PACKAGER" -Syu xbps
             "$ESCALATION_TOOL" "$PACKAGER" -Syu
             ;;
         moss)
             "$ESCALATION_TOOL" "$PACKAGER" -y repo update
             "$ESCALATION_TOOL" "$PACKAGER" -y sync
+            ;;
+        pkg)
+            "$ESCALATION_TOOL" "$PACKAGER" upgrade -y
             ;;
         *)
             printf "%b\n" "${RED}Unsupported package manager: ${PACKAGER}${RC}"
@@ -210,23 +203,36 @@ updateSystem() {
 updateFlatpaks() {
     if command_exists flatpak; then
         printf "%b\n" "${YELLOW}Updating flatpak packages.${RC}"
-        "$ESCALATION_TOOL" flatpak update -y
+        "$ESCALATION_TOOL" flatpak update -y --noninteractive
+        if [ -d "$HOME/.local/share/flatpak" ]; then
+            flatpak update --user -y --noninteractive
+        fi
+    fi
+}
+
+updateSnaps() {
+    if command_exists snap; then
+        printf "%b\n" "${YELLOW}Updating snap packages.${RC}"
+        "$ESCALATION_TOOL" snap refresh
     fi
 }
 
 enableParallelDownloads() {
-    if [ -f /etc/pacman.conf ]; then
+    if [ -f /etc/pacman.conf ] && grep -q '^#ParallelDownloads' /etc/pacman.conf; then
         "$ESCALATION_TOOL" sed -i 's/^#ParallelDownloads/ParallelDownloads/' /etc/pacman.conf || printf "%b\n" "${YELLOW}Failed to enable ParallelDownloads for Pacman. Continuing...${RC}"
     elif [ -f /etc/dnf/dnf.conf ] && ! grep -q '^max_parallel_downloads' /etc/dnf/dnf.conf; then
-        echo 'max_parallel_downloads=10' | "$ESCALATION_TOOL" tee -a /etc/dnf/dnf.conf || printf "%b\n" "${YELLOW}Failed to enable max_parallel_downloads for DNF. Continuing...${RC}"
-    elif [ -f /etc/zypp/zypp.conf ] && ! grep -q '^multiversion' /etc/zypp/zypp.conf; then
-        "$ESCALATION_TOOL" sed -i 's/^# download.use_deltarpm = true/download.use_deltarpm = true/' /etc/zypp/zypp.conf || printf "%b\n" "${YELLOW}Failed to enable parallel downloads for Zypper. Continuing...${RC}"
+        echo 'max_parallel_downloads=10' | "$ESCALATION_TOOL" tee -a /etc/dnf/dnf.conf >/dev/null || printf "%b\n" "${YELLOW}Failed to enable max_parallel_downloads for DNF. Continuing...${RC}"
     fi
 }
 
+runUpdate() {
+    enableParallelDownloads
+    updateSystem
+    updateFlatpaks
+    updateSnaps
+    printf "%b\n" "${GREEN}System update complete.${RC}"
+}
+# --- END shared update logic ---
+
 checkEnv
-# Pacman: ensure AUR_HELPER is set even with SKIP_AUR_CHECK (use no-op if no helper)
-[ "$PACKAGER" = "pacman" ] && [ -z "$AUR_HELPER" ] && AUR_HELPER="true"
-enableParallelDownloads
-updateSystem
-updateFlatpaks
+runUpdate

@@ -70,7 +70,10 @@ fi
 command -v cargo-zigbuild >/dev/null || { echo "==> Installing cargo-zigbuild"; cargo install cargo-zigbuild --locked; }
 
 if [[ "$(uname -s)" == "Darwin" ]]; then
-    [[ -n "${SDKROOT:-}" ]] || export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+    if [[ -z "${SDKROOT:-}" ]]; then
+        SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
+        export SDKROOT
+    fi
 else
     sdk_ver="${MACOSX_SDK_VERSION:-14.5}"
     cache="${XDG_CACHE_HOME:-$HOME/.cache}/osutil"

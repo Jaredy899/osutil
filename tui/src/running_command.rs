@@ -40,6 +40,12 @@ pub struct RunningCommand {
     status: Option<ExitStatus>,
     log_path: Option<String>,
     scroll_offset: usize,
+    /// Persistent terminal emulator state; fed incrementally from `buffer`
+    parser: Parser,
+    /// How many bytes of `buffer` have already been fed to `parser`
+    processed_len: usize,
+    /// Size (rows, cols) that `parser` and the pty currently have
+    parser_size: (u16, u16),
 }
 
 impl FloatContent for RunningCommand {
@@ -82,7 +88,7 @@ impl FloatContent for RunningCommand {
         let inner_size = block.inner(area).as_size();
         // Process the buffer and create the pseudo-terminal widget
         let screen = self.screen(inner_size);
-        let pseudo_term = PseudoTerminal::new(&screen).block(block);
+        let pseudo_term = PseudoTerminal::new(screen).block(block);
 
         // Render the widget on the frame
         frame.render_widget(pseudo_term, area);
@@ -166,23 +172,18 @@ impl FloatContent for RunningCommand {
     }
 }
 
-pub static TERMINAL_UPDATED: AtomicBool = AtomicBool::new(true);
+/// Set whenever the UI needs to be redrawn (new command output, command exit, input events).
+/// The main loop clears it after drawing.
+pub static NEEDS_REDRAW: AtomicBool = AtomicBool::new(true);
 
-/// Get the shell and argument for Unix platforms
-fn get_shell() -> (&'static str, &'static str) {
-    ("sh", "-c")
-}
+const SCROLLBACK_LINES: usize = 1000;
 
 impl RunningCommand {
     pub fn new(commands: &[&Command]) -> Self {
         let pty_system = NativePtySystem::default();
 
-        // Get platform-specific shell
-        let (shell, shell_arg) = get_shell();
-
-        // Build the command based on the provided Command enum variant
-        let mut cmd: CommandBuilder = CommandBuilder::new(shell);
-        cmd.arg(shell_arg);
+        let mut cmd = CommandBuilder::new("sh");
+        cmd.arg("-c");
 
         // Set environment variables needed for interactive TUI tools
         cmd.env("TERM", "xterm-256color");
@@ -241,7 +242,10 @@ impl RunningCommand {
             let mut child = pair.slave.spawn_command(cmd).unwrap();
             let killer = child.clone_killer();
             tx.send(killer).unwrap();
-            child.wait().unwrap()
+            let status = child.wait().unwrap();
+            // Redraw so the "finished" title shows even if no more output arrives
+            NEEDS_REDRAW.store(true, Ordering::Release);
+            status
         });
 
         let mut reader = pair.master.try_clone_reader().unwrap();
@@ -249,7 +253,7 @@ impl RunningCommand {
         // A buffer, shared between the thread that reads the command output, and the main thread.
         // The main thread only reads the contents
         let command_buffer: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        TERMINAL_UPDATED.store(true, Ordering::Release);
+        NEEDS_REDRAW.store(true, Ordering::Release);
         let reader_handle = {
             let command_buffer = command_buffer.clone();
             std::thread::spawn(move || {
@@ -263,7 +267,7 @@ impl RunningCommand {
                             let mut mutex = command_buffer.lock();
                             let command_buffer = mutex.as_mut().unwrap();
                             command_buffer.extend_from_slice(&buf[0..size]);
-                            TERMINAL_UPDATED.store(true, Ordering::Release);
+                            NEEDS_REDRAW.store(true, Ordering::Release);
                         }
                         Err(e) => {
                             eprintln!("Error reading from terminal: {}", e);
@@ -271,7 +275,7 @@ impl RunningCommand {
                         }
                     }
                 }
-                TERMINAL_UPDATED.store(true, Ordering::Release);
+                NEEDS_REDRAW.store(true, Ordering::Release);
             })
         };
 
@@ -286,35 +290,42 @@ impl RunningCommand {
             status: None,
             log_path: None,
             scroll_offset: 0,
+            parser: Parser::new(24, 80, SCROLLBACK_LINES),
+            processed_len: 0,
+            parser_size: (24, 80),
         }
     }
 
-    /// Create a new RunningCommand with script names (for logging purposes)
-    /// This is now just an alias for new() since script names are not currently used
-    pub fn new_with_names(commands: &[&Command], _script_names: &[String]) -> Self {
-        Self::new(commands)
-    }
-
-    fn screen(&mut self, size: Size) -> Screen {
-        // Resize the emulated pty
-        if let Err(e) = self.pty_master.resize(PtySize {
-            rows: size.height,
-            cols: size.width,
-            pixel_width: 0,
-            pixel_height: 0,
-        }) {
-            // Log the error but don't panic - this allows the TUI to continue
-            eprintln!("Failed to resize PTY: {e}");
+    fn screen(&mut self, size: Size) -> &Screen {
+        let new_size = (size.height, size.width);
+        if new_size != self.parser_size {
+            if let Err(e) = self.pty_master.resize(PtySize {
+                rows: size.height,
+                cols: size.width,
+                pixel_width: 0,
+                pixel_height: 0,
+            }) {
+                eprintln!("Failed to resize PTY: {e}");
+            }
+            // Rebuild the emulator at the new size and replay all output so it re-wraps
+            self.parser = Parser::new(size.height, size.width, SCROLLBACK_LINES);
+            self.processed_len = 0;
+            self.parser_size = new_size;
         }
 
-        // Process the buffer with a parser with the current screen size
-        let mut parser = Parser::new(size.height, size.width, 1000);
-        if let Ok(mutex) = self.buffer.lock() {
-            parser.process(&mutex);
-            // Adjust the screen content based on the scroll offset
-            parser.screen_mut().set_scrollback(self.scroll_offset);
+        // Feed only the output that arrived since the last frame
+        if let Ok(buffer) = self.buffer.lock()
+            && buffer.len() > self.processed_len
+        {
+            self.parser.process(&buffer[self.processed_len..]);
+            self.processed_len = buffer.len();
         }
-        parser.screen().clone()
+
+        // vt100 clamps the scrollback to what's available; keep our offset in sync so
+        // scrolling back down responds immediately after over-scrolling up
+        self.parser.screen_mut().set_scrollback(self.scroll_offset);
+        self.scroll_offset = self.parser.screen().scrollback();
+        self.parser.screen()
     }
 
     /// This function will block if the command is not finished
@@ -409,5 +420,72 @@ impl RunningCommand {
         if let Err(e) = self.writer.flush() {
             eprintln!("Failed to flush terminal: {}", e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn wait_until_finished(cmd: &RunningCommand) {
+        let start = Instant::now();
+        while !cmd.is_finished() {
+            assert!(
+                start.elapsed() < Duration::from_secs(10),
+                "command timed out"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Give the reader thread a moment to drain the pty after exit
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    #[test]
+    fn output_is_fed_incrementally_and_survives_resize() {
+        let command = Command::Raw("printf 'first\\n'; sleep 0.3; printf 'second\\n'".into());
+        let mut cmd = RunningCommand::new(&[&command]);
+        let size = Size::new(40, 10);
+
+        // Poll like the UI does while output streams in
+        let start = Instant::now();
+        while !cmd.screen(size).contents().contains("first") {
+            assert!(start.elapsed() < Duration::from_secs(5), "no output");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        wait_until_finished(&cmd);
+
+        let contents = cmd.screen(size).contents();
+        assert!(contents.contains("first") && contents.contains("second"));
+        // Each byte is processed once, so text is not duplicated
+        assert_eq!(contents.matches("first").count(), 1);
+        assert!(cmd.get_exit_status().success());
+
+        // Resizing replays the full buffer into a fresh parser
+        let resized = cmd.screen(Size::new(60, 12)).contents();
+        assert!(resized.contains("first") && resized.contains("second"));
+        assert_eq!(cmd.parser_size, (12, 60));
+    }
+
+    #[test]
+    fn scroll_offset_is_clamped_to_available_scrollback() {
+        let command = Command::Raw("printf 'only line\\n'".into());
+        let mut cmd = RunningCommand::new(&[&command]);
+        wait_until_finished(&cmd);
+
+        cmd.scroll_offset = 500;
+        cmd.screen(Size::new(40, 10));
+        assert_eq!(
+            cmd.scroll_offset, 0,
+            "no scrollback exists for one line of output"
+        );
+    }
+
+    #[test]
+    fn failing_command_reports_failure() {
+        let command = Command::Raw("exit 3".into());
+        let mut cmd = RunningCommand::new(&[&command]);
+        wait_until_finished(&cmd);
+        assert!(!cmd.get_exit_status().success());
     }
 }

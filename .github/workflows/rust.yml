@@ -1,12 +1,16 @@
 name: Rust Checks
 
 on:
-  pull_request:
+  push:
     branches: ["main"]
-    paths:
+    paths: &rust_paths
       - '**/*.rs'
       - '**/Cargo.toml'
       - 'Cargo.lock'
+      - 'core/tabs/**/*.toml'
+  pull_request:
+    branches: ["main"]
+    paths: *rust_paths
 
 env:
   CARGO_TERM_COLOR: always
@@ -40,7 +44,10 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-index-
 
       - name: Run cargo clippy
-        run: cargo clippy -- -Dwarnings
+        run: cargo clippy --all-features --all-targets -- -Dwarnings
+
+      - name: Run tests
+        run: cargo test --all-features
 
       - name: Run cargo fmt
         run: cargo fmt --all --check

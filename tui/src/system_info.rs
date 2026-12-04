@@ -19,7 +19,7 @@ struct InfoEntry {
 }
 
 impl SystemInfo {
-    pub fn gather() -> Option<Self> {
+    pub fn gather() -> Self {
         let entries = vec![
             InfoEntry {
                 label: " OS",
@@ -39,7 +39,7 @@ impl SystemInfo {
             },
         ];
 
-        Some(Self { entries })
+        Self { entries }
     }
 
     pub fn entries_len(&self) -> usize {

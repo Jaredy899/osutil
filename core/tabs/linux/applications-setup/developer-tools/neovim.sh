@@ -79,7 +79,7 @@ installNeovim() {
 backupNeovimConfig() {
     printf "%b\n" "${YELLOW}Backing up existing configuration files...${RC}"
     if [ -d "$HOME/.config/nvim" ] && [ ! -d "$HOME/.config/nvim-backup" ]; then
-        cp -r "$HOME/.config/nvim" "$HOME/.config/nvim-backup"
+        cp -R "$HOME/.config/nvim" "$HOME/.config/nvim-backup"
     fi
     rm -rf "$HOME/.config/nvim"
 }

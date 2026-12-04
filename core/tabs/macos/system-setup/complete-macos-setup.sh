@@ -28,6 +28,7 @@ source_script() {
     }
 
     # Source the script (errors won't exit due to set +e)
+    # shellcheck source=/dev/null
     . "./$script_name"
     result=$?
 

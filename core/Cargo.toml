@@ -2,7 +2,7 @@
 name = "osutil_core"
 description = "The backend of OSutil."
 repository = "https://github.com/Jaredy899/osutil"
-edition = "2024"
+edition.workspace = true
 version.workspace = true
 license.workspace = true
 include = ["src/*.rs", "Cargo.toml", "tabs/**"]

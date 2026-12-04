@@ -70,7 +70,6 @@ configureGit() {
     current_editor=$(git config --global core.editor 2>/dev/null || echo "")
     current_branch=$(git config --global init.defaultBranch 2>/dev/null || echo "main")
     current_eol=$(git config --global core.autocrlf 2>/dev/null || echo "")
-    current_pull_rebase=$(git config --global pull.rebase 2>/dev/null || echo "false")
 
     # Skip username/email if already configured via gh
     if [ "$USE_GH" != true ]; then

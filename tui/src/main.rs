@@ -23,12 +23,11 @@ use ratatui::{
         terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode},
     },
 };
-use running_command::TERMINAL_UPDATED;
+use running_command::NEEDS_REDRAW;
 use state::AppState;
-use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::{
     io::{Result, Stdout, stdout},
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
     time::Duration,
 };
 
@@ -36,7 +35,7 @@ use std::{
 static TERMINAL_CLEANED: AtomicBool = AtomicBool::new(false);
 
 fn cleanup_terminal(mouse_enabled: bool) {
-    if TERMINAL_CLEANED.swap(true, AtomicOrdering::AcqRel) {
+    if TERMINAL_CLEANED.swap(true, Ordering::AcqRel) {
         return;
     }
     let _ = disable_raw_mode();
@@ -71,11 +70,14 @@ fn main() -> Result<()> {
     enable_raw_mode()?;
     let _cleanup_guard = TerminalCleanupGuard { mouse: args.mouse };
 
-    // Ensure cleanup on panic and Ctrl-C
+    // Ensure cleanup on panic and Ctrl-C. The terminal is restored first so the
+    // default hook's panic message is printed to a usable screen.
     {
         let mouse_flag = args.mouse;
-        std::panic::set_hook(Box::new(move |_| {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
             cleanup_terminal(mouse_flag);
+            default_hook(info);
         }));
     }
     {
@@ -99,13 +101,13 @@ fn main() -> Result<()> {
 
 fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, state: &mut AppState) -> Result<()> {
     loop {
-        // Wait briefly for an input event
+        // Redraw only when something changed: new command output, a finished
+        // command, or (below) an input event.
+        if NEEDS_REDRAW.swap(false, Ordering::AcqRel) {
+            terminal.draw(|frame| state.draw(frame))?;
+        }
+
         if !event::poll(Duration::from_millis(50))? {
-            // No input event: if there was output, reset the flag
-            let _ =
-                TERMINAL_UPDATED.compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire);
-            // Redraw periodically to reflect any new output
-            terminal.draw(|frame| state.draw(frame)).unwrap();
             continue;
         }
 
@@ -126,6 +128,6 @@ fn run(terminal: &mut Terminal<CrosstermBackend<Stdout>>, state: &mut AppState) 
             }
             _ => {}
         }
-        terminal.draw(|frame| state.draw(frame)).unwrap();
+        NEEDS_REDRAW.store(true, Ordering::Release);
     }
 }
